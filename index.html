@@ -56,3 +56,29 @@ progress = function(p = period) {
   }
 };
 </script>
+<script>
+const originalHome = home;
+
+home = function() {
+  originalHome();
+
+  const days = Math.floor(
+    (Date.parse(day()) -
+    Date.parse('2026-12-25')) / 86400000
+  ) + 1;
+
+  const firstCard = app.querySelector('article');
+
+  if (firstCard && days > 0) {
+    firstCard.insertAdjacentHTML('beforebegin', `
+      <article style="background:#eed6e1;text-align:center">
+        <small>MY BEST SELF ♡</small>
+        <h2 style="margin:8px 0">Dzień ${days} ♡</h2>
+        <div>Moja przemiana</div>
+      </article>
+    `);
+  }
+};
+
+home();
+</script>
