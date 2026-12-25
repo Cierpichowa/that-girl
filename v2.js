@@ -110,7 +110,15 @@ function setV2(cat,k,action){
  else if(!r.done){const s=date+'|'+k;if(v.skips[s])delete v.skips[s];else v.skips[s]=true;}
  save();refresh();
 }
-const fLabel=r=>r.count>1?r.count+'× w tygodniu • '+r.slot+'/'+r.count:frequency[r.freq]||'';
+const fLabel=r=>{
+ if(!(r.count>1))return frequency[r.freq]||'';
+ let completed=0;
+ for(let slot=1;slot<=r.count;slot++){
+  const event=v2().done[occurrence(r,date,slot)];
+  if(event?.date<=date)completed++;
+ }
+ return r.count+'× w tygodniu • Wykonano '+completed+' z '+r.count+(completed===r.count?' ✓':'');
+};
 function v2Line(r,cat,i){
  const readonly=date>day()||r.locked;
  return '<div class="line"><input type="checkbox" aria-label="'+esc(r.label)+'" '+(r.done?'checked ':'')+(readonly||r.skipped?'disabled ':'')+'onchange="rowAction(\''+cat+'\','+i+',\'mark\')"><div style="'+(r.done?'text-decoration:line-through;opacity:.65':'')+'">'+esc(r.label)+'<br><small>'+esc(fLabel(r))+(r.hint?' • sugerowany termin: '+esc(r.hint):'')+(r.locked?' • wykonane później':'')+'</small></div>'+(readonly?'':(!r.done?'<button onclick="rowAction(\''+cat+'\','+i+',\'skip\')">'+(r.skipped?'Przywróć':'Pomiń')+'</button>':'')+(r.custom?'<button aria-label="Edytuj zadanie" onclick="rowAction(\''+cat+'\','+i+',\'edit\')">✎</button>':'')+(!r.archived?'<button aria-label="Ukryj zadanie" onclick="rowAction(\''+cat+'\','+i+',\'hide\')">×</button>':''))+'</div>';
@@ -129,10 +137,16 @@ checklist=function(cat){
 };
 resetTasks=function(){if(!confirm('Przywrócić ukryte zadania od dzisiaj?'))return;for(const h of v2().hidden)if(!h.until||h.until>day())h.until=day();data.hiddenTasks=[];save();home();};
 mode=function(){data.minimum=!data.minimum;if(date===day())v2().modes[date]=data.minimum;save();home();};
-function summarize(start,end){
+function progressGroup(r){
+ if(r.freq==='month'||r.freq==='last')return 'month';
+ if(r.freq==='week'||(r.freq==='fixed'&&(r.cat==='sunday'||r.custom)))return 'week';
+ return 'day';
+}
+function summarize(start,end,group=null){
  const byCat={},quota=new Map();for(const m of mods)byCat[m[0]]=new Map();
  for(let d=start;d<=end;d=shift(d,1)){
   for(const m of mods){const cat=m[0];if(cat==='water')continue;for(const r of rows(cat,d)){
+    if(group&&progressGroup(r)!==group)continue;
     const map=byCat[cat],prior=map.get(r.k);
     if(active(d)&&r.count>1){const group=r.id+'|'+week(d);const q=quota.get(group)||{r,cat,first:r.slot,days:new Set()};q.first=Math.min(q.first,r.slot);q.days.add(d);quota.set(group,q);}
     map.set(r.k,{done:!!(prior?.done||r.done),skipped:!r.done&&!prior?.done&&!!r.skipped&&(prior?.skipped??true)});
@@ -143,10 +157,32 @@ function summarize(start,end){
  for(const [group,q] of quota){for(let slot=q.first;slot<=Math.min(q.r.count,q.first+q.days.size-1);slot++){const k=group+'|'+slot;if(!byCat[q.cat].has(k))byCat[q.cat].set(k,{done:false,skipped:false});}}
  return Object.fromEntries(Object.entries(byCat).map(([cat,map])=>{let list=[...map.values()],skip=list.filter(x=>x.skipped).length,done=list.filter(x=>x.done).length;return [cat,{n:list.length-skip,done,skip}];}));
 }
-progress=function(p=period){period=p;current='';const selected=date, end=date>day()?day():date;let start=p==='week'?week(end):p==='month'?month(end)+'-01':end;const trial=end<START;if(!trial&&start<START)start=START;const results=summarize(start,end),sum=Object.values(results).reduce((a,r)=>({n:a.n+r.n,done:a.done+r.done,skip:a.skip+r.skip}),{n:0,done:0,skip:0});
+const progressTitles={day:'Zadania dzienne',week:'Zadania tygodniowe',month:'Zadania miesięczne'};
+function totalProgress(results){return Object.values(results).reduce((a,r)=>({n:a.n+r.n,done:a.done+r.done,skip:a.skip+r.skip}),{n:0,done:0,skip:0});}
+function pctProgress(r){return r.n?Math.round(r.done/r.n*100):0;}
+function chartProgress(r,label,range=''){
+ return (range?'<small>'+esc(range)+'</small>':'')+'<h2 style="margin:8px 0">'+esc(label)+'</h2><p style="font-size:20px;margin:6px 0"><b>'+ (r.n?pctProgress(r)+'%':'—')+'</b></p><p>'+r.done+' / '+r.n+' wykonanych • '+(r.n-r.done)+' pozostałych • '+r.skip+' pominiętych</p><div class="bar"><i style="width:'+pctProgress(r)+'%"></i></div>';
+}
+function periodStart(d,p){return p==='week'?week(d):p==='month'?month(d)+'-01':d;}
+function clampStart(start,end){return end>=START&&start<START?START:start;}
+function progressRanges(end,p){
+ const start=clampStart(periodStart(end,p),end);
+ return {day:[start,end],week:[clampStart(p==='month'?start:periodStart(end,'week'),end),end],month:[clampStart(periodStart(end,'month'),end),end]};
+}
+progress=function(p=period){
+ if(!['day','week','month'].includes(p))p='day';period=p;current='';
+ if(!validDay(date))date=day();
+ const selected=date,end=selected>day()?day():selected,ranges=progressRanges(end,p),start=ranges.day[0],trial=end<START;
+ const groups=Object.fromEntries(Object.entries(ranges).map(([g,[a,b]])=>[g,summarize(a,b,g)]));
  let waterTotal=0,waterDays=0,days=0;for(let d=start;d<=end;d=shift(d,1)){const v=data['water:'+d]||0;waterTotal+=v;waterDays+=v>=(data.waterGoal||2000)?1:0;days++;}
- const pct=(n,d)=>n?Math.round(d/n*100):0;
- app.innerHTML='<button onclick="home()">‹ Powrót</button><h1>Moje postępy</h1><label>Data odniesienia<input type="date" value="'+selected+'" max="'+day()+'" onchange="date=this.value;progress()"></label><p>'+[['day','Dzień'],['week','Tydzień'],['month','Miesiąc']].map(([v,t])=>'<button style="'+(v===p?'outline:2px solid #ad7189':'')+'" onclick="progress(\''+v+'\')">'+t+'</button>').join(' ')+'</p><article><small>'+start+' – '+end+(trial?' • okres próbny':'')+'</small><h2>'+pct(sum.n,sum.done)+'%</h2><p>'+sum.done+' wykonanych / '+sum.n+' zaplanowanych • '+(sum.n-sum.done)+' pozostałych • '+sum.skip+' pominiętych</p><div class="bar"><i style="width:'+pct(sum.n,sum.done)+'%"></i></div><small>Zadania cykliczne liczone tylko raz na każde wymagane wykonanie w okresie. Nie naliczamy przyszłych dni.</small></article>'+mods.map(m=>{const r=results[m[0]];return '<article><b>'+m[3]+' '+m[1]+'</b>'+(m[0]==='water'?'<p>'+waterTotal+' ml • cel osiągnięty: '+waterDays+'/'+days+' dni</p>':'<p>'+r.done+' / '+r.n+' wykonanych • '+(r.n?pct(r.n,r.done)+'%':'Brak zadań')+' • pominięto: '+r.skip+'</p><div class="bar"><i style="width:'+pct(r.n,r.done)+'%"></i></div>')+'</article>';}).join('');
+ const controls=[['day','Dzień'],['week','Tydzień'],['month','Miesiąc']].map(([v,t])=>'<button style="'+(v===p?'outline:2px solid #ad7189':'')+'" onclick="progress(\''+v+'\')">'+t+'</button>').join(' ');
+ const cards=Object.keys(progressTitles).map(g=>'<article>'+chartProgress(totalProgress(groups[g]),progressTitles[g],ranges[g].join(' – ')+(trial?' • okres próbny':''))+'</article>').join('');
+ const details=mods.map(m=>{
+  if(m[0]==='water')return '<article><b>'+m[3]+' '+m[1]+'</b><p>'+waterTotal+' ml • cel osiągnięty: '+waterDays+'/'+days+' dni</p></article>';
+  const list=Object.keys(progressTitles).map(g=>({g,r:groups[g][m[0]]})).filter(({r})=>r.n||r.skip);
+  return '<article><b>'+m[3]+' '+esc(m[1])+'</b>'+(list.length?list.map(({g,r})=>'<p style="margin:12px 0 6px"><small>'+progressTitles[g]+'</small><br>'+r.done+' / '+r.n+' wykonanych • '+(r.n?pctProgress(r)+'%':'Brak zadań')+' • pominięto: '+r.skip+'</p><div class="bar"><i style="width:'+pctProgress(r)+'%"></i></div>').join(''):'<p class="muted">Brak zadań w tym okresie.</p>')+'</article>';
+ }).join('');
+ app.innerHTML='<button onclick="home()">‹ Powrót</button><h1>Moje postępy</h1><label>Data odniesienia<input type="date" value="'+selected+'" max="'+day()+'" onchange="date=this.value;progress()"></label><p>'+controls+'</p>'+cards+'<p class="muted">Każdy rodzaj zadań ma własny wynik. Zadania tygodniowe i miesięczne nie obniżają wyniku dziennego. Cykle liczymy tylko raz na każde wymagane wykonanie, do wybranej daty. Wcześniejsze zadania z wersji 1 zachowują archiwalny wynik w zadaniach dziennych.</p><h2>Według zakładek</h2>'+details;
 };
 const fieldSpec={
  body:[['weight','Waga (kg)','number'],['waist','Talia (cm)','number'],['hips','Biodra (cm)','number'],['belly','Brzuch (cm)','number'],['thigh','Udo (cm)','number'],['arm','Ramię (cm)','number'],['wellbeing','Samopoczucie i kondycja','text']],
@@ -207,6 +243,10 @@ const legacyAdd=add;
 add=async function(){if(date>day())return;if(current==='vision'&&active()){let title=document.getElementById('a'),b=document.getElementById('b'),category=document.getElementById('visionCategory');if(title?.value.trim()&&b&&category)b.value='Kategoria: '+category.value+'\n'+b.value;}return legacyAdd();};
 home=function(){
  legacyHome();const n=daysBetween(START,day())+1,first=app.querySelector('article');
+ if(first&&active()){
+  const counts=totalProgress(summarize(date,date,'day'));
+  first.innerHTML='<small>MOJA NAJLEPSZA WERSJA</small>'+chartProgress(counts,'Twój dzień')+'<p class="muted">Tylko zadania dzienne. Zadania tygodniowe i miesięczne mają osobne liczniki w Postępach.</p>';
+ }
  if(first&&n>0)first.insertAdjacentHTML('beforebegin','<article style="background:#eed6e1;text-align:center"><small>MY BEST SELF ♡</small><h2 style="margin:8px 0">Dzień '+n+' ♡</h2><div>Moja przemiana</div></article>');
  if(!active()&&date===day())app.querySelector('h1')?.insertAdjacentHTML('afterend','<p class="muted">Aktualizacja 2.0 zacznie się '+v2().effective+', aby zachować dzisiejsze odhaczenia w poprzednim harmonogramie.</p>');
  if(date>day())app.querySelectorAll('.line input,.line button').forEach(e=>e.disabled=true);
